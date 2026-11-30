@@ -25,8 +25,7 @@ class WarehouseManager:
 
     def create_warehouse(self, name, capacity):
         """Create an empty warehouse and return its summary."""
-        if not isinstance(name, str) or not name.strip():
-            raise ValueError("Varaston nimi ei voi olla tyhjä.")
+        self._validate_name(name)
         capacity = self._positive_number(capacity, "Tilavuuden")
 
         warehouse = {"name": name.strip(), "inventory": Varasto(capacity)}
@@ -34,6 +33,12 @@ class WarehouseManager:
         with self._lock:
             self._warehouses[warehouse_id] = warehouse
             return self._as_dict(warehouse_id, warehouse)
+
+    @staticmethod
+    def _validate_name(name):
+        """Reject empty or non-string warehouse names."""
+        if not isinstance(name, str) or not name.strip():
+            raise ValueError("Varaston nimi ei voi olla tyhjä.")
 
     def change_inventory(self, warehouse_id, amount, add):
         """Add to or remove from a warehouse, returning its updated summary."""
@@ -44,11 +49,16 @@ class WarehouseManager:
                 raise KeyError("Varastoa ei löytynyt.")
 
             inventory = warehouse["inventory"]
-            if add:
-                inventory.lisaa_varastoon(amount)
-            else:
-                inventory.ota_varastosta(amount)
+            self._apply_change(inventory, amount, add)
             return self._as_dict(warehouse_id, warehouse)
+
+    @staticmethod
+    def _apply_change(inventory, amount, add):
+        """Apply an addition or removal to inventory."""
+        if add:
+            inventory.lisaa_varastoon(amount)
+        else:
+            inventory.ota_varastosta(amount)
 
     @staticmethod
     def _positive_number(value, label):
@@ -58,7 +68,8 @@ class WarehouseManager:
         try:
             value = float(value)
         except OverflowError as error:
-            raise ValueError(f"{label} pitää olla äärellinen numero.") from error
+            message = f"{label} pitää olla äärellinen numero."
+            raise ValueError(message) from error
         if not math.isfinite(value) or value <= 0:
             raise ValueError(f"{label} pitää olla nollaa suurempi.")
         return value
