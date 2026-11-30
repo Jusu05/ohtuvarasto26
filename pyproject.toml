@@ -5,6 +5,9 @@ description = ""
 requires-python = ">=3.14"
 dependencies = []
 
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+
 [dependency-groups]
 dev = [
     "coverage>=7.17.0",
