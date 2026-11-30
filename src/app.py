@@ -2,83 +2,16 @@
 
 # pylint: disable=line-too-long
 
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-import json
-import math
-from threading import Lock
-from urllib.parse import urlparse
-from uuid import uuid4
+from functools import partial
+from http.server import ThreadingHTTPServer
 
-from varasto import Varasto
+from warehouse_handler import WarehouseHandler
+from warehouse_manager import WarehouseManager
 
 
-class WarehouseManager:
-    """Keeps the warehouses managed by this running application."""
-
-    def __init__(self):
-        """Start with no warehouses."""
-        self._warehouses = {}
-        self._lock = Lock()
-
-    def list_warehouses(self):
-        """Return a serializable summary of every warehouse."""
-        with self._lock:
-            return [
-                self._as_dict(warehouse_id, warehouse)
-                for warehouse_id, warehouse in self._warehouses.items()
-            ]
-
-    def create_warehouse(self, name, capacity):
-        """Create an empty warehouse and return its summary."""
-        if not isinstance(name, str) or not name.strip():
-            raise ValueError("Varaston nimi ei voi olla tyhjä.")
-        capacity = self._positive_number(capacity, "Tilavuuden")
-
-        warehouse = {"name": name.strip(), "inventory": Varasto(capacity)}
-        warehouse_id = str(uuid4())
-        with self._lock:
-            self._warehouses[warehouse_id] = warehouse
-            return self._as_dict(warehouse_id, warehouse)
-
-    def change_inventory(self, warehouse_id, amount, add):
-        """Add to or remove from a warehouse, returning its updated summary."""
-        amount = self._positive_number(amount, "Määrän")
-        with self._lock:
-            warehouse = self._warehouses.get(warehouse_id)
-            if warehouse is None:
-                raise KeyError("Varastoa ei löytynyt.")
-
-            inventory = warehouse["inventory"]
-            if add:
-                inventory.lisaa_varastoon(amount)
-            else:
-                inventory.ota_varastosta(amount)
-            return self._as_dict(warehouse_id, warehouse)
-
-    @staticmethod
-    def _positive_number(value, label):
-        """Validate and normalize a finite positive number."""
-        if isinstance(value, bool) or not isinstance(value, (int, float)):
-            raise ValueError(f"{label} pitää olla numero.")
-        try:
-            value = float(value)
-        except OverflowError as error:
-            raise ValueError(f"{label} pitää olla äärellinen numero.") from error
-        if not math.isfinite(value) or value <= 0:
-            raise ValueError(f"{label} pitää olla nollaa suurempi.")
-        return value
-
-    @staticmethod
-    def _as_dict(warehouse_id, warehouse):
-        """Convert an internal warehouse to its public representation."""
-        inventory = warehouse["inventory"]
-        return {
-            "id": warehouse_id,
-            "name": warehouse["name"],
-            "capacity": inventory.tilavuus,
-            "saldo": inventory.saldo,
-            "available": inventory.paljonko_mahtuu(),
-        }
+def create_handler(manager):
+    """Create a request-handler factory connected to a warehouse manager."""
+    return partial(WarehouseHandler, manager=manager, page=HTML_PAGE)
 
 
 HTML_PAGE = """<!doctype html>
@@ -245,90 +178,6 @@ HTML_PAGE = """<!doctype html>
 </body>
 </html>
 """
-
-
-def create_handler(manager):
-    """Build a request handler connected to the given warehouse manager."""
-
-    class WarehouseHandler(BaseHTTPRequestHandler):
-        """Serve the app page and warehouse API requests."""
-
-        def do_GET(self):  # pylint: disable=invalid-name
-            """Serve the page or list warehouses."""
-            path = urlparse(self.path).path
-            if path == "/":
-                self._send(200, HTML_PAGE, "text/html; charset=utf-8")
-            elif path == "/api/warehouses":
-                self._send(200, manager.list_warehouses())
-            else:
-                self._send(404, {"error": "Sivua ei löytynyt."})
-
-        def do_POST(self):  # pylint: disable=invalid-name
-            """Create a warehouse or update its inventory."""
-            path = urlparse(self.path).path
-            try:
-                data = self._read_json()
-                if path == "/api/warehouses":
-                    self._create_warehouse(data)
-                    return
-                self._update_inventory(path, data)
-            except KeyError as error:
-                self._send(404, {"error": str(error.args[0])})
-            except ValueError as error:
-                self._send(400, {"error": str(error) or "Virheellinen JSON."})
-
-        def _create_warehouse(self, data):
-            """Create a warehouse from an API request body."""
-            warehouse = manager.create_warehouse(
-                data.get("name"), data.get("capacity")
-            )
-            self._send(201, warehouse)
-
-        def _update_inventory(self, path, data):
-            """Apply an inventory operation from an API request."""
-            parts = path.strip("/").split("/")
-            if len(parts) != 4 or parts[:2] != ["api", "warehouses"]:
-                self._send(404, {"error": "Sivua ei löytynyt."})
-                return
-            if parts[3] not in ("add", "remove"):
-                self._send(404, {"error": "Toimintoa ei löytynyt."})
-                return
-            warehouse = manager.change_inventory(
-                parts[2], data.get("amount"), parts[3] == "add"
-            )
-            self._send(200, warehouse)
-
-        def _read_json(self):
-            try:
-                length = int(self.headers.get("Content-Length", "0"))
-            except ValueError as error:
-                raise ValueError("Virheellinen pyynnön koko.") from error
-            if length <= 0 or length > 10_000:
-                raise ValueError("Pyynnön koko on virheellinen.")
-            try:
-                data = json.loads(self.rfile.read(length))
-            except (UnicodeDecodeError, json.JSONDecodeError) as error:
-                raise ValueError("Virheellinen JSON.") from error
-            if not isinstance(data, dict):
-                raise ValueError("Pyynnön sisällön pitää olla JSON-olio.")
-            return data
-
-        def _send(self, status, body, content_type="application/json; charset=utf-8"):
-            if content_type.startswith("application/json"):
-                body = json.dumps(body, ensure_ascii=False).encode("utf-8")
-            else:
-                body = body.encode("utf-8")
-            self.send_response(status)
-            self.send_header("Content-Type", content_type)
-            self.send_header("Content-Length", str(len(body)))
-            self.send_header("X-Content-Type-Options", "nosniff")
-            self.end_headers()
-            self.wfile.write(body)
-
-        def log_message(self, _format, *_args):
-            return
-
-    return WarehouseHandler
 
 
 def run(host="127.0.0.1", port=8000):
